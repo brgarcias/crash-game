@@ -1,0 +1,35 @@
+_format_version: "3.0"
+
+services:
+  - name: games-service
+    url: http://games:4001
+    routes:
+      - name: games-http-routes
+        paths:
+          - /games
+        strip_path: true
+        protocols:
+          - http
+          - https
+
+  - name: games-ws-service
+    url: http://games:4001
+    routes:
+      - name: games-ws-routes
+        paths:
+          - /socket.io
+        strip_path: false
+        protocols:
+          - http
+          - https
+
+  - name: wallets-service
+    url: http://wallets:4002
+    routes:
+      - name: wallets-routes
+        paths:
+          - /wallets
+        strip_path: true
+        protocols:
+          - http
+          - https
