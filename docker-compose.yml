@@ -1,62 +1,97 @@
 services:
   postgres:
     image: postgres:18.3-alpine
+    container_name: crash-postgres
+    restart: unless-stopped
     ports:
       - "5432:5432"
+
     environment:
       POSTGRES_USER: admin
       POSTGRES_PASSWORD: admin
       POSTGRES_DB: postgres
       POSTGRES_EXTRA_DATABASES: games,wallets
+
     volumes:
       - postgres_data:/var/lib/postgresql
       - ./docker/postgres/init-databases.sh:/docker-entrypoint-initdb.d/init-databases.sh:ro
+
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U admin"]
       interval: 5s
       timeout: 5s
       retries: 10
 
+    networks:
+      - crash-network
+
   rabbitmq:
     image: rabbitmq:4.2.4-management-alpine
+    container_name: crash-rabbitmq
+    restart: unless-stopped
+
     ports:
       - "5672:5672"
       - "15672:15672"
+
     environment:
       RABBITMQ_DEFAULT_USER: admin
       RABBITMQ_DEFAULT_PASS: admin
+
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
+
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 10s
       timeout: 5s
       retries: 10
 
+    networks:
+      - crash-network
+
   keycloak:
     image: quay.io/keycloak/keycloak:26.5.5
+    container_name: crash-keycloak
+    restart: unless-stopped
+
     command: start-dev --import-realm
+
     ports:
       - "8080:8080"
+
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
       KC_BOOTSTRAP_ADMIN_PASSWORD: admin
       KC_HEALTH_ENABLED: "true"
+
     volumes:
       - ./docker/keycloak:/opt/keycloak/data/import:ro
+
     healthcheck:
-      test: ["CMD-SHELL", "exec 3<>/dev/tcp/localhost/8080 && echo -e 'GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 && cat <&3 | grep -q '200'"]
+      test:
+        [
+          "CMD-SHELL",
+          "exec 3<>/dev/tcp/localhost/8080 && echo -e 'GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 && cat <&3 | grep -q '200'",
+        ]
       interval: 10s
       timeout: 5s
       retries: 15
       start_period: 30s
 
+    networks:
+      - crash-network
+
   kong:
     image: kong:3.9.1
+    container_name: crash-kong
+    restart: unless-stopped
+
     ports:
       - "8000:8000"
       - "8443:8443"
       - "8001:8001"
+
     environment:
       KONG_DATABASE: "off"
       KONG_DECLARATIVE_CONFIG: /kong/kong.yml
@@ -65,32 +100,66 @@ services:
       KONG_PROXY_ERROR_LOG: /dev/stderr
       KONG_ADMIN_ERROR_LOG: /dev/stderr
       KONG_ADMIN_LISTEN: 0.0.0.0:8001
+
     volumes:
       - ./docker/kong:/kong:ro
+
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+      rabbitmq:
+        condition: service_healthy
+
     healthcheck:
       test: ["CMD", "kong", "health"]
       interval: 10s
       timeout: 5s
       retries: 10
+
+    networks:
+      - crash-network
+
+  konga:
+    image: pantsel/konga:latest
+    platform: linux/amd64
+    container_name: crash-konga
+    restart: unless-stopped
+
+    ports:
+      - "1337:1337"
+
+    environment:
+      NODE_ENV: development
+      TOKEN_SECRET: super-secret-token
+
     depends_on:
-      postgres:
-        condition: service_healthy
-      rabbitmq:
-        condition: service_healthy
+      - kong
+
+    networks:
+      - crash-network
 
   games:
     build:
       context: .
       dockerfile: ./services/games/Dockerfile
+
+    container_name: crash-games
+    restart: unless-stopped
+
     ports:
       - "4001:4001"
+
     env_file:
       - ./services/games/.env
+
     depends_on:
       postgres:
         condition: service_healthy
+
       rabbitmq:
         condition: service_healthy
+
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:4001/health || exit 1"]
       interval: 10s
@@ -98,19 +167,30 @@ services:
       retries: 10
       start_period: 20s
 
+    networks:
+      - crash-network
+
   wallets:
     build:
       context: .
       dockerfile: ./services/wallets/Dockerfile
+
+    container_name: crash-wallets
+    restart: unless-stopped
+
     ports:
       - "4002:4002"
+
     env_file:
       - ./services/wallets/.env
+
     depends_on:
       postgres:
         condition: service_healthy
+
       rabbitmq:
         condition: service_healthy
+
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:4002/health || exit 1"]
       interval: 10s
@@ -118,24 +198,41 @@ services:
       retries: 10
       start_period: 20s
 
+    networks:
+      - crash-network
+
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+
+    container_name: crash-frontend
+    restart: unless-stopped
+
     ports:
       - "3000:3000"
+
     environment:
-      - VITE_API_URL=http://localhost:8000
-      - VITE_WS_URL=ws://localhost:8000
-      - VITE_KEYCLOAK_URL=http://localhost:8080
-      - VITE_KEYCLOAK_REALM=crash-game
-      - VITE_KEYCLOAK_CLIENT_ID=crash-game-client
+      VITE_API_URL: http://localhost:8000
+      VITE_WS_URL: ws://localhost:8000
+      VITE_KEYCLOAK_URL: http://localhost:8080
+      VITE_KEYCLOAK_REALM: crash-game
+      VITE_KEYCLOAK_CLIENT_ID: crash-game-client
+
     depends_on:
       games:
         condition: service_healthy
+
       wallets:
         condition: service_healthy
+
+    networks:
+      - crash-network
 
 volumes:
   postgres_data:
   rabbitmq_data:
+
+networks:
+  crash-network:
+    driver: bridge
